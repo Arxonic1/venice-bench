@@ -42,5 +42,14 @@ done
 
 echo
 echo "===== summary ($(date)) ====="
-for r in "${RESULTS[@]}"; do echo "  $r"; done
+ALL_OK=1
+for r in "${RESULTS[@]}"; do echo "  $r"; [[ "$r" == FAIL* ]] && ALL_OK=0; done
 echo "===== rerun-rate-limited end ====="
+
+if [[ $ALL_OK -eq 1 ]]; then
+  echo
+  echo "----- post-bench: npm run deploy -----"
+  npm run deploy
+else
+  echo "skipping deploy: at least one pair failed"
+fi

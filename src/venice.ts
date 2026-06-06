@@ -180,11 +180,6 @@ export async function streamTTFB(input: ChatCallInput): Promise<{
   cachedTokens: number;
   error?: string;
 }> {
-  const controller = new AbortController();
-  const timeout = setTimeout(
-    () => controller.abort(),
-    input.timeoutMs ?? 120_000,
-  );
   const body = {
     model: input.model,
     messages: input.messages,
@@ -193,15 +188,85 @@ export async function streamTTFB(input: ChatCallInput): Promise<{
     stream_options: { include_usage: true },
     max_tokens: input.maxTokens ?? 128,
   };
-  const started = performance.now();
-  try {
-    const res = await fetch(`${VENICE_BASE_URL}/chat/completions`, {
-      method: "POST",
-      headers: await authHeaders(),
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (!res.ok || !res.body) {
+  const timeoutMs = input.timeoutMs ?? 120_000;
+  const maxRetries = 8;
+  let lastStarted = performance.now();
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    const started = performance.now();
+    lastStarted = started;
+    try {
+      const res = await fetch(`${VENICE_BASE_URL}/chat/completions`, {
+        method: "POST",
+        headers: await authHeaders(),
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      if (res.status === 429 && attempt < maxRetries) {
+        try { await res.body?.cancel(); } catch { /* ignore */ }
+        const retryAfter = parseInt(res.headers.get("retry-after") || "", 10);
+        const baseMs = Number.isFinite(retryAfter) && retryAfter > 0
+          ? retryAfter * 1000
+          : 15_000;
+        const waitMs = Math.min(baseMs * 2 ** attempt, 120_000);
+        process.stderr.write(
+          `    ⏸  429 rate-limited, sleeping ${Math.round(waitMs / 1000)}s (attempt ${attempt + 1}/${maxRetries})\n`,
+        );
+        clearTimeout(timeout);
+        await new Promise((r) => setTimeout(r, waitMs));
+        continue;
+      }
+      if (!res.ok || !res.body) {
+        return {
+          ok: false,
+          ttfbMs: performance.now() - started,
+          totalMs: performance.now() - started,
+          promptTokens: 0,
+          completionTokens: 0,
+          cachedTokens: 0,
+          error: `HTTP ${res.status}`,
+        };
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let ttfb = -1;
+      let leftover = "";
+      let usage: any = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (ttfb < 0 && value && value.length > 0) ttfb = performance.now() - started;
+        if (done) break;
+        const chunk = leftover + decoder.decode(value, { stream: true });
+        const lines = chunk.split("\n");
+        leftover = lines.pop() ?? "";
+        for (const line of lines) {
+          if (!line.startsWith("data: ")) continue;
+          const payload = line.slice(6).trim();
+          if (payload === "[DONE]") continue;
+          try {
+            const parsed = JSON.parse(payload);
+            if (parsed?.usage) usage = parsed.usage;
+          } catch {
+            /* malformed chunk — skip */
+          }
+        }
+      }
+      const promptTokens = usage?.prompt_tokens ?? usage?.input_tokens ?? 0;
+      const completionTokens = usage?.completion_tokens ?? usage?.output_tokens ?? 0;
+      const cachedTokens =
+        usage?.prompt_tokens_details?.cached_tokens ??
+        usage?.cache_read_input_tokens ??
+        0;
+      return {
+        ok: true,
+        ttfbMs: ttfb < 0 ? performance.now() - started : ttfb,
+        totalMs: performance.now() - started,
+        promptTokens,
+        completionTokens,
+        cachedTokens,
+      };
+    } catch (err: any) {
       return {
         ok: false,
         ttfbMs: performance.now() - started,
@@ -209,58 +274,19 @@ export async function streamTTFB(input: ChatCallInput): Promise<{
         promptTokens: 0,
         completionTokens: 0,
         cachedTokens: 0,
-        error: `HTTP ${res.status}`,
+        error: err?.name === "AbortError" ? "timeout" : String(err?.message ?? err),
       };
+    } finally {
+      clearTimeout(timeout);
     }
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let ttfb = -1;
-    let leftover = "";
-    let usage: any = null;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (ttfb < 0 && value && value.length > 0) ttfb = performance.now() - started;
-      if (done) break;
-      const chunk = leftover + decoder.decode(value, { stream: true });
-      const lines = chunk.split("\n");
-      leftover = lines.pop() ?? "";
-      for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
-        const payload = line.slice(6).trim();
-        if (payload === "[DONE]") continue;
-        try {
-          const parsed = JSON.parse(payload);
-          if (parsed?.usage) usage = parsed.usage;
-        } catch {
-          /* malformed chunk — skip */
-        }
-      }
-    }
-    const promptTokens = usage?.prompt_tokens ?? usage?.input_tokens ?? 0;
-    const completionTokens = usage?.completion_tokens ?? usage?.output_tokens ?? 0;
-    const cachedTokens =
-      usage?.prompt_tokens_details?.cached_tokens ??
-      usage?.cache_read_input_tokens ??
-      0;
-    return {
-      ok: true,
-      ttfbMs: ttfb < 0 ? performance.now() - started : ttfb,
-      totalMs: performance.now() - started,
-      promptTokens,
-      completionTokens,
-      cachedTokens,
-    };
-  } catch (err: any) {
-    return {
-      ok: false,
-      ttfbMs: performance.now() - started,
-      totalMs: performance.now() - started,
-      promptTokens: 0,
-      completionTokens: 0,
-      cachedTokens: 0,
-      error: err?.name === "AbortError" ? "timeout" : String(err?.message ?? err),
-    };
-  } finally {
-    clearTimeout(timeout);
   }
+  return {
+    ok: false,
+    ttfbMs: performance.now() - lastStarted,
+    totalMs: performance.now() - lastStarted,
+    promptTokens: 0,
+    completionTokens: 0,
+    cachedTokens: 0,
+    error: "HTTP 429",
+  };
 }
