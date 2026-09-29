@@ -47,8 +47,8 @@ const MODELS_CSS = `
               border-radius: 3px; font-size: 9px; color: var(--muted); letter-spacing: 0.5px; }
 `;
 
-function capTags(m: VeniceModel): string {
-  const caps = m.model_spec?.capabilities ?? {};
+function capTags(m: VeniceModel | undefined): string {
+  const caps = m?.model_spec?.capabilities ?? {};
   return [
     caps.supportsFunctionCalling && "tools",
     caps.supportsReasoning && "reasoning",
@@ -61,8 +61,8 @@ function capTags(m: VeniceModel): string {
     .join("");
 }
 
-function ctxLabel(m: VeniceModel): string {
-  const t = m.model_spec?.availableContextTokens;
+function ctxLabel(m: VeniceModel | undefined): string {
+  const t = m?.model_spec?.availableContextTokens;
   if (!t) return "";
   if (t >= 1_000_000) return (t / 1_000_000).toFixed(1).replace(/\.0$/, "") + "M";
   if (t >= 1000) return Math.round(t / 1000) + "K";
@@ -72,10 +72,14 @@ function ctxLabel(m: VeniceModel): string {
 export async function renderModels(): Promise<string> {
   let models: VeniceModel[] = [];
   let fetchError = "";
-  try {
-    models = await listModels();
-  } catch (err: any) {
-    fetchError = String(err?.message ?? err);
+  if (process.env.VENICE_OFFLINE_SNAPSHOT === "1") {
+    fetchError = "Offline snapshot: saved pricing entries only";
+  } else {
+    try {
+      models = await listModels();
+    } catch (err: any) {
+      fetchError = String(err?.message ?? err);
+    }
   }
 
   const pricing = loadPricing();
@@ -129,8 +133,8 @@ export async function renderModels(): Promise<string> {
         (caps as any).supportsWebSearch && "web",
       ].filter(Boolean).join(",");
       return `<tr class="model-row" data-benchmarked="${benchmarked}" data-pricing="${hasPricing}" data-venice="${!!m}" data-id="${escape(id)}" data-caps="${escape(capTokens)}">
-        <td class="id" data-val="${escape(id)}">${escape(id)} <span class="caps">${capTags(m as VeniceModel) || '<span style="color:#3a4a80;">catalog-only</span>'}</span></td>
-        <td class="num">${ctxLabel(m as VeniceModel) || "—"}</td>
+        <td class="id" data-val="${escape(id)}">${escape(id)} <span class="caps">${capTags(m) || '<span style="color:#3a4a80;">catalog-only</span>'}</span></td>
+        <td class="num">${ctxLabel(m) || "—"}</td>
         <td data-val="${hasPricing ? p.inputPerMillion : -1}">${pricingCell}</td>
         <td data-val="${benchmarked ? last!.passRate : -1}">${statusLink}</td>
         <td class="last" data-val="${benchmarked ? escape(last!.capturedAt) : ''}">${benchmarked ? `${fmtRel(last!.capturedAt)}` : "—"}</td>
@@ -150,7 +154,7 @@ export async function renderModels(): Promise<string> {
   const body = `
     <header class="hero">
       <h1>Models catalog</h1>
-      <div class="sub">${ctrlTotal} models · ${ctrlPriced} with pricing · ${ctrlBenchmarked} benchmarked${fetchError ? ` · <span style="color:var(--bad);">Venice API error: ${escape(fetchError.slice(0, 100))}</span>` : ""}</div>
+      <div class="sub">${ctrlTotal} models · ${ctrlPriced} with pricing · ${ctrlBenchmarked} benchmarked${fetchError ? ` · <span style="color:var(--bad);">Catalog status: ${escape(fetchError.slice(0, 100))}</span>` : ""}</div>
     </header>
 
     <section class="panel">

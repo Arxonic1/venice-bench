@@ -80,6 +80,8 @@ npm run bench -- serve
 
 A static snapshot of the dashboard can be generated with `npm run snapshot`.
 
+The protected Hetzner static deployment is described in [deploy/hetzner/README.md](./deploy/hetzner/README.md). It uses `VENICE_OFFLINE_SNAPSHOT=1` to render saved results without a Venice API request.
+
 ## How it works
 
 - `src/venice.ts` / `src/config.ts` — Venice API client and configuration.
