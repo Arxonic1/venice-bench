@@ -1,4 +1,4 @@
-// Snapshot the live dashboard to a static `dist/` for Vercel.
+// Snapshot the live dashboard to the static `dist/` directory.
 // Renders the 8 main pages, materializes /api/trial/* JSONs, and copies results/ → dist/run/.
 
 import fs from "node:fs";
